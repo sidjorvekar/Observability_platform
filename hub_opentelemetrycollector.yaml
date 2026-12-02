@@ -1,0 +1,100 @@
+apiVersion: opentelemetry.io/v1alpha1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel-gateway
+  namespace: observability
+spec:
+  mode: deployment
+  config: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      batch:
+        timeout: 1s
+        send_batch_size: 1024
+
+      # -------------------------------------------------------------
+      # ROUTING FILTERS (Using OTTL Expressions)
+      # -------------------------------------------------------------
+      
+      # Passes data ONLY IF telemetry.route contains "lgtm"
+      filter/lgtm:
+        error_mode: ignore
+        traces:
+          span:
+            - resource.attributes["k8s.pod.annotation.telemetry.route"] != nil and IsMatch(resource.attributes["k8s.pod.annotation.telemetry.route"], ".*lgtm.*") == false
+        logs:
+          log_record:
+            - resource.attributes["k8s.pod.annotation.telemetry.route"] != nil and IsMatch(resource.attributes["k8s.pod.annotation.telemetry.route"], ".*lgtm.*") == false
+        metrics:
+          metric:
+            - resource.attributes["k8s.pod.annotation.telemetry.route"] != nil and IsMatch(resource.attributes["k8s.pod.annotation.telemetry.route"], ".*lgtm.*") == false
+
+      # Passes data ONLY IF telemetry.route contains "datadog"
+      filter/datadog:
+        error_mode: ignore
+        traces:
+          span:
+            - resource.attributes["k8s.pod.annotation.telemetry.route"] == nil or IsMatch(resource.attributes["k8s.pod.annotation.telemetry.route"], ".*datadog.*") == false
+        logs:
+          log_record:
+            - resource.attributes["k8s.pod.annotation.telemetry.route"] == nil or IsMatch(resource.attributes["k8s.pod.annotation.telemetry.route"], ".*datadog.*") == false
+        metrics:
+          metric:
+            - resource.attributes["k8s.pod.annotation.telemetry.route"] == nil or IsMatch(resource.attributes["k8s.pod.annotation.telemetry.route"], ".*datadog.*") == false
+
+    exporters:
+      # Internal LGTM Stack Exporters
+      prometheusremotewrite:
+        endpoint: "http://mimir-gateway.observability.svc.cluster.local:8080/api/v1/push"
+      otlp/tempo:
+        endpoint: "tempo-distributor.observability.svc.cluster.local:4317"
+        tls:
+          insecure: true
+      otlphttp/loki:
+        endpoint: "http://loki-gateway.observability.svc.cluster.local:3100/otlp"
+
+      # Vendor Exporter: Datadog
+      datadog:
+        api:
+          key: "${env:DD_API_KEY}"
+          site: "datadoghq.com"
+
+    # -------------------------------------------------------------
+    # SEPARATED PARALLEL PIPELINES
+    # -------------------------------------------------------------
+    service:
+      pipelines:
+        # Pipeline 1: LGTM Stack Routing
+        traces/lgtm:
+          receivers: [otlp]
+          processors: [filter/lgtm, batch]
+          exporters: [otlp/tempo]
+        metrics/lgtm:
+          receivers: [otlp]
+          processors: [filter/lgtm, batch]
+          exporters: [prometheusremotewrite]
+        logs/lgtm:
+          receivers: [otlp]
+          processors: [filter/lgtm, batch]
+          exporters: [otlphttp/loki]
+
+        # Pipeline 2: Datadog SaaS Routing
+        traces/datadog:
+          receivers: [otlp]
+          processors: [filter/datadog, batch]
+          exporters: [datadog]
+        metrics/datadog:
+          receivers: [otlp]
+          processors: [filter/datadog, batch]
+          exporters: [datadog]
+        logs/datadog:
+          receivers: [otlp]
+          processors: [filter/datadog, batch]
+          exporters: [datadog]

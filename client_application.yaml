@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service-dotnet
+  namespace: default
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+      annotations:
+        # 1. Inject the OpenTelemetry .NET auto-instrumentation agent
+        instrumentation.opentelemetry.io/inject-dotnet: "true"
+        # 2. Tell the Operator which Instrumentation CR spec to apply
+        instrumentation.opentelemetry.io/container-names: "order-app"
+        # 3. Custom routing annotation used by your platform
+        telemetry.route: "lgtm,datadog"
+    spec:
+      containers:
+        - name: order-app
+          image: myregistry.azurecr.io/order-service:v1.2.0
+          ports:
+            - containerPort: 8080
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: "order-service"

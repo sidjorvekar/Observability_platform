@@ -1,0 +1,115 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-spoke-agent
+  namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: otel-spoke-agent-role
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - namespaces
+      - nodes
+    verbs: ["get", "watch", "list"]
+  - apiGroups: ["apps"]
+    resources:
+      - daemonsets
+      - deployments
+      - statefulsets
+      - replicasets
+    verbs: ["get", "watch", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: otel-spoke-agent-binding
+subjects:
+  - kind: ServiceAccount
+    name: otel-spoke-agent
+    namespace: observability
+roleRef:
+  kind: ClusterRole
+  name: otel-spoke-agent-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel-spoke-agent
+  namespace: observability
+spec:
+  serviceAccount: otel-spoke-agent
+  mode: daemonset
+  config:
+    receivers:
+      # Receives local application OTLP traffic (from OTel SDKs / Auto-instrumentation)
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      # Memory Limiter to safeguard the node from OOM
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 20
+
+      # Batches telemetry data before sending over the wire
+      batch:
+        send_batch_size: 8192
+        timeout: 1s
+
+      # Extracts Pod metadata and maps annotations into Resource Attributes
+      k8sattributes:
+        auth_type: "serviceAccount"
+        passthrough: false
+        filter:
+          node_from_env_var: KUBE_NODE_NAME
+        extract:
+          metadata:
+            - k8s.pod.name
+            - k8s.pod.uid
+            - k8s.namespace.name
+            - k8s.node.name
+            - k8s.deployment.name
+          annotations:
+            # Captures 'telemetry.route' and attaches it as 'k8s.pod.annotation.telemetry.route'
+            - tag_name: k8s.pod.annotation.telemetry.route
+              key: telemetry.route
+              from: pod
+
+      # Enriches data with local cluster-level information
+      resource:
+        attributes:
+          - key: cluster.name
+            value: "spoke-cluster-01"
+            action: insert
+
+    exporters:
+      # Forwards all enriched telemetry directly to the central Hub Gateway over OTLP/gRPC
+      otlp/hub:
+        endpoint: "otel-gateway.observability.svc.cluster.local:4317"
+        tls:
+          insecure: true # Replace with mTLS config in production
+
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource, batch]
+          exporters: [otlp/hub]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource, batch]
+          exporters: [otlp/hub]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource, batch]
+          exporters: [otlp/hub]

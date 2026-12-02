@@ -1,0 +1,62 @@
+apiVersion: opentelemetry.io/v1alpha1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel-gateway
+  namespace: observability
+spec:
+  mode: deployment
+  config: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      batch:
+        timeout: 1s
+        send_batch_size: 1024
+      
+      # Drops high-cardinality labels from being indexed in Loki streams
+      attributes/loki:
+        actions:
+          - key: k8s.pod.name
+            action: delete
+          - key: k8s.pod.uid
+            action: delete
+
+    exporters:
+      # Metrics -> Mimir (Prometheus Remote Write endpoint)
+      prometheusremotewrite:
+        endpoint: "http://mimir-gateway.observability.svc.cluster.local:8080/api/v1/push"
+        tls:
+          insecure: true
+
+      # Logs -> Loki (using OTLP HTTP endpoint)
+      otlphttp/loki:
+        endpoint: "http://loki-gateway.observability.svc.cluster.local:3100/otlp"
+        tls:
+          insecure: true
+
+      # Traces -> Tempo (using OTLP gRPC endpoint)
+      otlp/tempo:
+        endpoint: "tempo-distributor.observability.svc.cluster.local:4317"
+        tls:
+          insecure: true
+
+    service:
+      pipelines:
+        metrics:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [prometheusremotewrite]
+        logs:
+          receivers: [otlp]
+          processors: [attributes/loki, batch]
+          exporters: [otlphttp/loki]
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [otlp/tempo]

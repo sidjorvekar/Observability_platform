@@ -1,0 +1,31 @@
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: global-instrumentation
+  namespace: default
+spec:
+  # Route all auto-instrumented telemetry to the Hub/Collector Service
+  exporter:
+    endpoint: "http://otel-gateway.observability.svc.cluster.local:4318"
+  
+  propagators:
+    - tracecontext
+    - baggage
+  
+  # Custom environment variables injected specifically into Java apps
+  java:
+    env:
+      - name: OTEL_METRICS_EXPORTER
+        value: "otlp"
+      - name: OTEL_LOGS_EXPORTER
+        value: "otlp"
+      - name: OTEL_TRACES_SAMPLER
+        value: "parentbased_always_on"
+
+  # Custom environment variables injected specifically into .NET apps
+  dotnet:
+    env:
+      - name: OTEL_DOTNET_AUTO_METRICS_ADDITIONAL_SOURCES
+        value: "MyCustomMetricSource"
+      - name: OTEL_SERVICE_NAME
+        value: "dotnet-microservice"
