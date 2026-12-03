@@ -98,13 +98,27 @@ spec:
         endpoint: "otel-gateway.observability.svc.cluster.local:4317"
         tls:
           insecure: true # Replace with mTLS config in production
+          
+      loadbalancing:
+        routing_key: traceID
+        protocol:
+            otlp:
+                timeout: 10s
+                tls:
+                # Use proper mTLS config (cert_file, key_file, ca_file) in production instead of insecure: true
+                insecure: true
+        resolver:
+            dns:
+                hostname: otel-tail-sampling-headless.observability.svc.cluster.local
+                port: 4317
+                interval: 10s
 
     service:
       pipelines:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, k8sattributes, resource, batch]
-          exporters: [otlp/hub]
+          exporters: [loadbalancing]
         metrics:
           receivers: [otlp]
           processors: [memory_limiter, k8sattributes, resource, batch]
